@@ -5,11 +5,9 @@
  * Minimal interactive PAN chat tester using the new PanActor interface.
  *
  * Flow:
- *  1) connect()  -> receive helo
- *  2) decide trust (app-side)
- *  3) authenticate() using Vouchsafe token
- *  4) join_group()
- *  5) interactive chat
+ *  1) login(), which asks decideTrust() about the node
+ *  2) join_group()
+ *  3) interactive chat
  *
  * Commands:
  *   /status <msg>
@@ -19,14 +17,9 @@
 import fs from "node:fs";
 import readline from "node:readline";
 import process from "node:process";
-import { v5 as uuidv5, validate as isUuid } from "uuid";
 
 import PanActor from "../pan-actor.js";
-import {
-    Identity,
-    validateVouchToken,
-    getAppClaims
-} from "vouchsafe";
+import { Identity } from "vouchsafe";
 
 /* ------------------------------------------------------------ */
 /* Argument parsing                                             */
@@ -40,7 +33,6 @@ function parseArgs(argv) {
         appId: "da19daa2-1c45-4257-9690-947598760c0e",
         namespace: null,
         ttl: null,
-        reconnectConnId: null,
     };
 
     const positional = [];
@@ -59,10 +51,6 @@ function parseArgs(argv) {
         if (a === "--ttl") {
             const v = Number(argv[++i]);
             args.ttl = Number.isFinite(v) ? v : null;
-            continue;
-        }
-        if (a === "--reconnect") {
-            args.reconnectConnId = argv[++i];
             continue;
         }
         if (a === "--nick") {
@@ -98,52 +86,18 @@ function formatFrom(msg) {
 /* Trust decision                                               */
 /* ------------------------------------------------------------ */
 
-async function decideTrust(heloMsg) {
-    const payload = heloMsg.payload || {};
-    const serverUrn = payload.i_am;
-    const heloToken = payload.helo_token;
+// Set PAN_TRUST_URNS to the URNs of the nodes you want to use, separated by
+// commas. Without it, this example uses any node, and shows which one it is.
+function decideTrust(node) {
+    const link = node.verified ? "verified" : "NOT VERIFIED, someone could be in between";
+    console.log(`[trust] ${node.server_name || "node"} is ${node.urn}`);
+    console.log(`[trust] connection: ${link}`);
 
-    const allow = (process.env.PAN_TRUST_URNS || "")
-        .split(",")
-        .map(s => s.trim())
-        .filter(Boolean);
-
-    if (allow.length > 0 && !allow.includes(serverUrn)) {
-        console.error(`[trust] server URN not allowlisted: ${serverUrn}`);
-        return false;
+    if (!process.env.PAN_TRUST_URNS) {
+        return true;
     }
-
-    if (heloToken) {
-        try {
-            const decoded = await validateVouchToken(heloToken);
-            const appClaims = getAppClaims(decoded);
-
-            if (appClaims?.purpose && appClaims.purpose !== "actor-helo") {
-                console.error(`[trust] unexpected helo purpose: ${appClaims.purpose}`);
-                return false;
-            }
-        } catch (e) {
-            console.error(`[trust] invalid helo token: ${e.message}`);
-            return false;
-        }
-    }
-
-    return true;
-}
-
-/* ------------------------------------------------------------ */
-/* Auth token minting                                           */
-/* ------------------------------------------------------------ */
-
-async function mintAuthToken(identity) {
-    const exp = Math.floor(Date.now() / 1000) + 60;
-
-    const claims = {
-        purpose: "actor-connect",
-        exp,
-    };
-
-    return identity.attest(claims);
+    const trustedUrns = process.env.PAN_TRUST_URNS.split(",").map((urn) => urn.trim());
+    return trustedUrns.includes(node.urn);
 }
 
 /* ------------------------------------------------------------ */
@@ -156,7 +110,7 @@ async function main() {
     if (!args.url || !args.identityPath || !args.group) {
         console.error(
             "Usage: node pan-chat.mjs <ws_url> <identity.json> <group> " +
-            "[--app-id PANChat] [--namespace uuid] [--ttl n] [--reconnect conn_id]"
+            "[--app-id PANChat] [--namespace uuid] [--ttl n] [--nick name]"
         );
         process.exit(2);
     }
@@ -179,12 +133,17 @@ async function main() {
         debug: false,
     });
 
-    actor.on("connected", () => {
-        console.log(`[net] connected to ${args.url}`);
+    actor.on("disconnected", ({ reason, will_reconnect }) => {
+        const next = will_reconnect ? ", trying to come back" : "";
+        console.log(`[net] disconnected (${reason || "connection lost"})${next}`);
     });
 
-    actor.on("disconnected", (info) => {
-        console.log(`[net] disconnected code=${info.code} reason=${info.reason}`);
+    actor.on("reconnected", ({ address_changed }) => {
+        console.log(`[net] back again${address_changed ? ", with a new address" : ""}`);
+    });
+
+    actor.on("reconnect_failed", ({ error }) => {
+        console.log(`[net] cannot come back: ${error.message}`);
         process.exit(1);
     });
 
@@ -192,87 +151,59 @@ async function main() {
         console.error(`[net] error: ${err.payload.message}`);
     });
 
-    /* ---------------- HELO ---------------- */
+    /* ---------------- LOGIN ---------------- */
 
-    await actor.connect();
-
-    let { data } = await actor.waitFor('helo');
-    
-    console.log(`[net] got Helo`);
-    // decide trust:
-    console.log(`[helo] server=${data.payload.i_am || "(missing)"}`);
-    console.log(`[helo] token=${data.payload.helo_token ? "present" : "missing"}`);
-
-    const trusted = await decideTrust(data);
-    if (!trusted) {
-        console.log("[trust] rejected; disconnecting");
-        actor.close(1000, "untrusted server");
+    try {
+        await actor.login({ identity, trust: decideTrust });
+    } catch (error) {
+        console.error(`[auth] ${error.message}`);
         process.exit(1);
     }
+    console.log(`[auth] ok node_id=${actor.node_id}`);
+    console.log(`[auth] ok conn_id=${actor.conn_id}`);
+    console.log(`[auth] actor=${identity.urn}`);
 
-    console.log("[trust] accepted");
-    
-    if (isUuid(args.reconnectConnId)) {
-        console.log("attempting to reconnect to conn_id: ", args.reconnectConnId);
-        actor.conn_id = args.reconnectConnId;
-    }
+    // trigger group join
+    group = actor.join_group(args.group, {
+        chat: (event) => {
+            const payload = JSON.parse(new TextDecoder().decode(event.message.payload));
+            const text = payload?.text ?? String(payload ?? "");
+            const peer_id = event.message.from.node_id + ":" + event.message.from.conn_id;  
+            const peer_status = peerStatus.get(peer_id);
+            let name;
+            if (peer_status) {
+                name = peer_status.name;
+            } else {
+                name = formatFrom(event.message);
+            }
+            console.log(`${name}: ${text}`);
+        },
+        status: (event) => {
+            const payload = JSON.parse(new TextDecoder().decode(event.message.payload));
+            const text = payload?.text ?? String(payload ?? "");
+            const peer_id = event.message.from.node_id + ":" + event.message.from.conn_id;  
+            const old_peer_status = peerStatus.get(peer_id);
+            // only show if we get a new status.
+            if (!old_peer_status || old_peer_status.name != payload.name || old_peer_status.text != payload.text) {
+                peerStatus.set(peer_id, { name: payload.name, text: text });
+                console.log(`${payload.name} status -> ${text}`);
+            }
+        },
+    });
 
-    // trigger authentication
-    const authToken = await mintAuthToken(identity);
-    const authInfo = actor.authenticate({ token: authToken });
+    console.log(`[group] joining ${args.group}`);
+    let joinResult = await group.waitFor('membership_updated', { 
+        match: (evt) => {
+            return group.get_id() == evt.data.message.payload.group;
+        } 
+    });
 
-    const authResult = await actor.waitFor(['auth_success', 'auth_failed'], { timeout: 6000 });
-
-    if (authResult.event == 'auth_failed') {
-        console.log('Authorization failed: ', msg.payload.message);
-        actor.close(1000, "Authorization failed");
-        process.exit(1);
-    } else if (authResult.event == 'auth_success') {
-        // authentication succeeded.
-        console.log(`[auth] ok node_id=${authResult.data.payload.node_id} `);
-        console.log(`[auth] ok conn_id=${authResult.data.payload.conn_id}`);
-        console.log(`[auth] actor=${identity.urn}`);
-        // trigger group join
-        group = actor.join_group(args.group, {
-            chat: (event) => {
-                const payload = JSON.parse(new TextDecoder().decode(event.message.payload));
-                const text = payload?.text ?? String(payload ?? "");
-                const peer_id = event.message.from.node_id + ":" + event.message.from.conn_id;  
-                const peer_status = peerStatus.get(peer_id);
-                let name;
-                if (peer_status) {
-                    name = peer_status.name;
-                } else {
-                    name = formatFrom(event.message);
-                }
-                console.log(`${name}: ${text}`);
-            },
-            status: (event) => {
-                const payload = JSON.parse(new TextDecoder().decode(event.message.payload));
-                const text = payload?.text ?? String(payload ?? "");
-                const peer_id = event.message.from.node_id + ":" + event.message.from.conn_id;  
-                const old_peer_status = peerStatus.get(peer_id);
-                // only show if we get a new status.
-                if (!old_peer_status || old_peer_status.name != payload.name || old_peer_status.text != payload.text) {
-                    peerStatus.set(peer_id, { name: payload.name, text: text });
-                    console.log(`${payload.name} status -> ${text}`);
-                }
-            },
-        });
-
-        console.log(`[group] joining ${args.group}`);
-        let joinResult = await group.waitFor('membership_updated', { 
-            match: (evt) => {
-                return group.get_id() == evt.data.message.payload.group;
-            } 
-        });
-
+    group.send("status", { name: myName, text: myStatus });
+    setInterval(() => {
         group.send("status", { name: myName, text: myStatus });
-        setInterval(() => {
-            group.send("status", { name: myName, text: myStatus });
-        }, 5000);
-        console.log("[status] set online");
-    }
+    }, 5000);
+    console.log("[status] set online");
+
     /* ---------------- INTERACTIVE LOOP ---------------- */
 
     const rl = readline.createInterface({

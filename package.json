@@ -17,18 +17,24 @@
   "author": "Jay Kuri",
   "license": "BSD-3-Clause",
   "engines": {
-    "node": ">=16"
-  },
-  "optionalDependencies": {
-    "ws": "^8.0.0"
+    "node": ">=18"
   },
   "files": [
     "pan-actor.js",
+    "src",
     "index.d.ts"
   ],
   "dependencies": {
     "@ionzero/dispatcher": "github:ionzero/dispatcher",
     "@ionzero/pan-util": "github:ionzero/pan-util",
-    "uuid": "^13.0.0"
+    "uuid": "^13.0.0",
+    "ws": "^8.0.0"
+  },
+  "scripts": {
+    "test": "mocha \"test/*.test.js\""
+  },
+  "devDependencies": {
+    "mocha": "^11.7.6",
+    "vouchsafe": "^2.1.1"
   }
 }
