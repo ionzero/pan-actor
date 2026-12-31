@@ -89,7 +89,10 @@ export class NodeConnection {
             verified: link.isLocal || isLinkVerified(this.#helo, link),
             node_id: this.#helo.nodeId,
             server_name: this.#helo.serverName,
-            welcome_message: this.#helo.welcomeMessage
+            welcome_message: this.#helo.welcomeMessage,
+            // Not checked. Whether these mean anything is up to the app.
+            credential: reply.payload.credential,
+            tokens: reply.payload.tokens ?? []
         };
     }
 

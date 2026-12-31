@@ -7,6 +7,9 @@
 //   direct_message   a message for this actor alone
 //   undeliverable    a message sent with notify_on_fail did not arrive (see
 //                    send_direct)
+//   messages_dropped the node had to drop `count` messages for this actor, because
+//                    it was away or too slow. An app that needs them all has to
+//                    ask the others again
 //   disconnected     the connection to the node is gone. `will_reconnect` says
 //                    whether the actor is trying to get it back
 //   reconnected      it is back. `address_changed` says whether others have to
@@ -161,7 +164,11 @@ export class PanActor {
      *   urn              its identity, which it has proved
      *   verified         whether this connection really ends at that node, with
      *                    nobody in between. Always false for a ws:// address
-     *   node_id, server_name, welcome_message
+     *   node_id          the address of the node. It says so itself, and only the
+     *                    URN is proved
+     *   server_name, welcome_message
+     *   credential, tokens   what others say about this node, if it sent any. Not
+     *                    checked. See "Trusting a node" in PAN.md
      */
     async connect() {
         return this.#session.connect();
@@ -341,6 +348,10 @@ export class PanActor {
 
             case 'undeliverable':
                 this.#handleUndeliverable(message);
+                break;
+
+            case 'messages_dropped':
+                this.emit('messages_dropped', { count: message.payload.count });
                 break;
 
             case 'disconnect':

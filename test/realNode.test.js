@@ -7,7 +7,14 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { Identity } from 'vouchsafe';
+import {
+    Identity,
+    createAttestation,
+    createVouchToken,
+    createVouchsafeIdentity,
+    validateTrustChain,
+    validateVouchToken
+} from 'vouchsafe';
 import { PanActor } from '../pan-actor.js';
 
 const nodeDirectory = path.resolve(
@@ -19,6 +26,7 @@ describe('PanActor with a real node', function() {
     this.timeout(15000);
 
     const app_id = randomUUID();
+    let helpers;
     let node;
     let actors;
 
@@ -26,7 +34,8 @@ describe('PanActor with a real node', function() {
         if (!fs.existsSync(helperFile)) {
             this.skip();
         }
-        const { TestNode, makeConfig } = await import(pathToFileURL(helperFile));
+        helpers = await import(pathToFileURL(helperFile));
+        const { TestNode, makeConfig } = helpers;
         const config = await makeConfig();
         config.tls = { enabled: true };
         node = await new TestNode(config).start();
@@ -50,6 +59,43 @@ describe('PanActor with a real node', function() {
         });
         return actor;
     }
+
+    // The function from "Trusting a node" in PAN.md.
+    it('can trust any node that an operator vouches for', async () => {
+        const PURPOSE = 'example-chat-node';
+        const [operator, stranger] = [await createVouchsafeIdentity('operator'), await createVouchsafeIdentity('stranger')];
+        const trustedIssuers = { [operator.urn]: [PURPOSE] };
+        const trust = async (info) => {
+            if (!info.verified || !info.credential) {
+                return false;
+            }
+            const claims = await validateVouchToken(info.credential);
+            if (claims.iss !== info.urn) {
+                return false;
+            }
+            const result = await validateTrustChain(info.tokens, info.credential, trustedIssuers, [PURPOSE]);
+            return result.valid;
+        };
+
+        const nodeIdentity = JSON.parse(fs.readFileSync(node.config.identity.actor_identity_file, 'utf8'));
+        const credential = await createAttestation(nodeIdentity.urn, nodeIdentity.keypair, { purpose: PURPOSE });
+        const vouchBy = ({ urn, keypair }) => createVouchToken(credential, urn, keypair, { purpose: PURPOSE });
+
+        const cases = [[await vouchBy(operator), true], [await vouchBy(stranger), false]];
+        for (const [vouch, isTrusted] of cases) {
+            const config = { ...node.config, actor_server: { port: await helpers.findFreePort() }, peer_server: { port: await helpers.findFreePort() } };
+            config.identity = { ...node.config.identity, credential, tokens: [vouch] };
+            const vouchedNode = await new helpers.TestNode(config).start();
+            const actor = new PanActor({ url: vouchedNode.actorUrl, app_id });
+            actors.push(actor);
+            try {
+                const login = actor.login({ identity: await Identity.create('guest'), trust });
+                await (isTrusted ? login : assert.rejects(login, { code: 'not_trusted' }));
+            } finally {
+                await vouchedNode.cleanUp();
+            }
+        }
+    });
 
     const textOf = (message) => JSON.parse(new TextDecoder().decode(message.payload));
 

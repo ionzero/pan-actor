@@ -81,14 +81,14 @@ describe('SuperActor with real nodes', function() {
 
     it('gives commands, and learns why one was not carried out', async () => {
         const node = await makeNode();
-        const friend = 'urn:vouchsafe:friend.abc';
+        const friend = { nodeId: randomUUID(), urn: 'urn:vouchsafe:friend.abc' };
         helpers.approve(node, friend);
         await node.start();
         const manager = await login(node);
 
         const { peers } = await manager.command(PEERS, { command: 'list' });
-        assert.deepEqual(peers.map(({ urn }) => urn), [friend]);
-        await assert.rejects(manager.command(PEERS, { command: 'remove', urn: friend }), {
+        assert.deepEqual(peers.map(({ node_id }) => node_id), [friend.nodeId]);
+        await assert.rejects(manager.command(PEERS, { command: 'remove', node_id: friend.nodeId }), {
             code: 'declined', reason: 'set_by_config'
         });
         await assert.rejects(manager.command(PEERS, { command: 'dance' }), {
@@ -112,7 +112,7 @@ describe('SuperActor with real nodes', function() {
 
     it('decides about logins', async () => {
         const node = await makeNode();
-        node.config.actor_auth_manager = { order: ['ask'], methods: { ask: { type: 'superactor' } } };
+        node.actors = { ask_superactor: true };
         await node.start();
         const manager = await login(node);
         manager.on('news', ({ purpose, content, id }) => {
@@ -149,13 +149,16 @@ describe('SuperActor with real nodes', function() {
     it('can bring a new node into a network, and to the place where it belongs', async () => {
         const settings = { accept_from_outside: 'peers', control_group_max_ttl: 1 };
         const [a, c, d] = [await makeNode(settings), await makeNode(settings), await makeNode(settings)];
-        a.config.peer_server.peering.ask_superactor = true;
-        c.config.peer_server.peering.connect_to.push({ url: a.peerUrl, urn: a.urn, credential: 'ticket' });
-        helpers.approve(a, d.urn);
+        a.config.peer_server.ask_superactor = true;
+        helpers.dial(c, a);
+        c.config.peer_server.connect_to = [{ node_id: a.nodeId, credential: 'ticket' }];
+        helpers.approve(a, d);
         helpers.dial(d, a);
         await a.start();
         await d.start();
         await d.waitForOutput(/connected \(outbound\)/);
+
+        const describe = (node) => ({ node_id: node.nodeId, urns: [node.urn] });
 
         // D's manager does what the join manager asks for.
         const joinManager = identities[0];
@@ -163,8 +166,8 @@ describe('SuperActor with real nodes', function() {
         managerOfD.listen({
             please_accept: async (request) => {
                 if (request.iss === joinManager.urn) {
-                    await managerOfD.command(PEERS, { command: 'accept', urn: request.content.urn });
-                    await managerOfD.send_direct(request, { url: d.peerUrl, urn: d.urn }, { reply_to: request.id });
+                    await managerOfD.command(PEERS, { command: 'accept', ...request.content });
+                    await managerOfD.send_direct(request, { url: d.peerUrl, ...describe(d) }, { reply_to: request.id });
                 }
             }
         });
@@ -179,7 +182,7 @@ describe('SuperActor with real nodes', function() {
         managerOfA.listen({
             i_am_new: (message) => {
                 newcomer = message;
-                managerOfA.broadcast('please_accept', { urn: message.content.urn }, { ttl: 1 });
+                managerOfA.broadcast('please_accept', message.content, { ttl: 1 });
             }
         });
         managerOfA.on('direct_message', ({ content }) => managerOfA.send_direct(newcomer, content));
@@ -195,7 +198,7 @@ describe('SuperActor with real nodes', function() {
             }
         });
         await wait(200);
-        await managerOfC.broadcast('i_am_new', { urn: c.urn }, { ttl: 1 });
+        await managerOfC.broadcast('i_am_new', describe(c), { ttl: 1 });
 
         await d.waitForOutput(/connected \(inbound\)/);
         const { peers } = await managerOfC.command(PEERS, { command: 'list' });
@@ -230,7 +233,7 @@ describe('SuperActor with real nodes', function() {
         it('on another node only with a ttl, if both operators allow it', async () => {
             const open = { accept_from_outside: 'peers', control_group_max_ttl: 1 };
             const [nodeA, nodeB] = [await makeNode(open), await makeNode(open)];
-            helpers.approve(nodeB, nodeA.urn);
+            helpers.approve(nodeB, nodeA);
             helpers.dial(nodeA, nodeB);
             await nodeB.start();
             await nodeA.start();

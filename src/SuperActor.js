@@ -6,7 +6,7 @@
 //
 //   const manager = new SuperActor({ socket_file: '/etc/pan/superactor.sock', app_id });
 //   await manager.login({ identity, trust: ({ urn }) => urn === MY_NODE });
-//   await manager.command('pan-node:peers:v1', { command: 'accept', urn });
+//   await manager.command('pan-node:peers:v1', { command: 'accept', node_id, urns });
 //
 // Everything it sends is signed, and whatever it receives has been checked: who
 // signed it, that it did not come twice, and that it is recent if it comes from

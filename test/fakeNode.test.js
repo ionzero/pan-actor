@@ -76,7 +76,9 @@ describe('PanActor', () => {
                 verified: false,
                 node_id: node.nodeId,
                 server_name: 'Fake node',
-                welcome_message: undefined
+                welcome_message: undefined,
+                credential: undefined,
+                tokens: []
             });
         });
 
@@ -343,6 +345,28 @@ describe('PanActor', () => {
     it('does not join the group that is reserved for SuperActors', async () => {
         await actor.login({ identity, trust });
         assert.throws(() => actor.join_group('00000000-0000-0000-0000-000000000000'), /reserved/);
+    });
+
+    it('gives the app what it needs to decide about the node', async () => {
+        const sendControl = node.sendControl.bind(node);
+        node.sendControl = (content) => sendControl(
+            content.msg_type === 'helo' ? { ...content, credential: 'a token', tokens: ['a vouch'] } : content
+        );
+        let seen;
+        await actor.login({ identity, trust: (info) => { seen = info; return true; } });
+        assert.equal(seen.urn, node.identity.urn);
+        assert.equal(seen.node_id, node.nodeId);
+        assert.equal(seen.credential, 'a token');
+        assert.deepEqual(seen.tokens, ['a vouch']);
+    });
+
+    it('tells the app how many messages the node dropped', async () => {
+        await actor.login({ identity, trust });
+        const counts = [];
+        actor.on('messages_dropped', ({ count }) => { counts.push(count); });
+        node.sendControl({ msg_type: 'messages_dropped', count: 12 });
+        await wait(20);
+        assert.deepEqual(counts, [12]);
     });
 
     describe('ping', () => {

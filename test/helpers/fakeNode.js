@@ -12,8 +12,7 @@ import {
     createHeloToken,
     decodeJsonPayload,
     decodePacket,
-    encodePacket,
-    nodeIdForUrn
+    encodePacket
 } from '@ionzero/pan-util';
 
 export class FakeNode {
@@ -23,6 +22,7 @@ export class FakeNode {
         this.answers = {
             helo: async (message) => {
                 const helo_token = await createHeloToken(this.identity, {
+                    nodeId: this.nodeId,
                     nonce: message.nonce,
                     nodeNonce: randomUUID(),
                     serverName: 'Fake node'
@@ -37,7 +37,7 @@ export class FakeNode {
 
     async start() {
         this.identity = await createVouchsafeIdentity('fake-node');
-        this.nodeId = nodeIdForUrn(this.identity.urn);
+        this.nodeId = randomUUID();
         this.connId = randomUUID();
         this.server = new WebSocketServer({ port: 0 });
         this.server.on('connection', (socket) => {
